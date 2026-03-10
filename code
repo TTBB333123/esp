@@ -9,10 +9,11 @@ local LERP_SPEED = 0.4
 local IS_AIMING = false
 local LOCKED_TARGET = nil 
 local cache = {}
+local lastRaycastTick = 0
 
 local fovCircle = Drawing.new("Circle")
 fovCircle.Thickness = 1
-fovCircle.NumSides = 40
+fovCircle.NumSides = 32
 fovCircle.Radius = FOV_RADIUS
 fovCircle.Filled = false
 fovCircle.Visible = true
@@ -40,11 +41,9 @@ end
 
 local function setupESP(player)
 	if player == LocalPlayer then return end
-	
 	local function onCharAdded(char)
 		local hrp = char:WaitForChild("HumanoidRootPart", 5)
 		if not hrp then return end
-		
 		local adornments = {}
 		for _, part in ipairs(char:GetChildren()) do
 			if part:IsA("BasePart") and part.Name ~= "HumanoidRootPart" then
@@ -54,14 +53,12 @@ local function setupESP(player)
 				}
 			end
 		end
-		
 		local billboard = Instance.new("BillboardGui")
 		billboard.Name = "ESP_UI"
 		billboard.Size = UDim2.new(6, 0, 1.5, 0)
 		billboard.StudsOffset = Vector3.new(0, 3, 0)
 		billboard.AlwaysOnTop = true
 		billboard.Enabled = false
-		
 		local textLabel = Instance.new("TextLabel")
 		textLabel.BackgroundTransparency = 1
 		textLabel.Size = UDim2.new(1, 0, 1, 0)
@@ -70,10 +67,8 @@ local function setupESP(player)
 		textLabel.TextScaled = true
 		textLabel.Parent = billboard
 		billboard.Parent = char
-		
-		cache[player] = { parts = adornments, gui = billboard, label = textLabel }
+		cache[player] = { parts = adornments, gui = billboard, label = textLabel, isVisible = false }
 	end
-	
 	player.CharacterAdded:Connect(onCharAdded)
 	if player.Character then onCharAdded(player.Character) end
 end
@@ -86,20 +81,16 @@ local function getClosestPlayerToCursor()
 	local closestPlayer = nil
 	local shortestDistance = FOV_RADIUS
 	local mousePos = UserInputService:GetMouseLocation()
-
 	for _, player in ipairs(Players:GetPlayers()) do
 		if player ~= LocalPlayer and player.Character then
-			local char = player.Character
-			local head = char:FindFirstChild("Head")
-			local hum = char:FindFirstChild("Humanoid")
-			local isSameTeam = (player.Team == LocalPlayer.Team and player.Team ~= nil)
-			
-			if head and not isSameTeam and hum and hum.Health > 0 then
+			local head = player.Character:FindFirstChild("Head")
+			local hum = player.Character:FindFirstChild("Humanoid")
+			if head and hum and hum.Health > 0 and (not player.Team or player.Team ~= LocalPlayer.Team) then
 				local screenPos, onScreen = Camera:WorldToViewportPoint(head.Position)
 				if onScreen then
 					local distance = (Vector2.new(screenPos.X, screenPos.Y) - mousePos).Magnitude
 					if distance < shortestDistance then
-						closestPlayer = char
+						closestPlayer = player.Character
 						shortestDistance = distance
 					end
 				end
@@ -116,7 +107,7 @@ RunService.RenderStepped:Connect(function()
 	local localChar = LocalPlayer.Character
 	if not localChar or not localChar:FindFirstChild("HumanoidRootPart") then return end
 	local localHRP = localChar.HumanoidRootPart
-
+	local camPos = Camera.CFrame.Position
 	fovCircle.Position = UserInputService:GetMouseLocation()
 
 	if IS_AIMING then
@@ -124,15 +115,21 @@ RunService.RenderStepped:Connect(function()
 			LOCKED_TARGET = getClosestPlayerToCursor()
 		end
 		if LOCKED_TARGET then
-			Camera.CFrame = Camera.CFrame:Lerp(CFrame.new(Camera.CFrame.Position, LOCKED_TARGET.Head.Position), LERP_SPEED)
+			Camera.CFrame = Camera.CFrame:Lerp(CFrame.new(camPos, LOCKED_TARGET.Head.Position), LERP_SPEED)
 		end
+	end
+
+	local currentTick = tick()
+	local updateRay = false
+	if currentTick - lastRaycastTick > 0.1 then
+		updateRay = true
+		lastRaycastTick = currentTick
 	end
 
 	for player, data in pairs(cache) do
 		local char = player.Character
 		if char and char:FindFirstChild("HumanoidRootPart") then
 			local isSameTeam = (player.Team == LocalPlayer.Team and player.Team ~= nil)
-			
 			if isSameTeam then
 				data.gui.Enabled = false
 				for _, adorns in pairs(data.parts) do
@@ -140,24 +137,23 @@ RunService.RenderStepped:Connect(function()
 					adorns.visible.Visible = false
 				end
 			else
-				local dist = math.floor((char.HumanoidRootPart.Position - localHRP.Position).Magnitude / 2)
 				data.gui.Enabled = true
-				data.label.Text = player.Name .. " | " .. dist .. "m"
-
-				local rayParams = RaycastParams.new()
-				rayParams.FilterDescendantsInstances = {localChar, char}
-				rayParams.FilterType = Enum.RaycastFilterType.Exclude
-
-				for part, adorns in pairs(data.parts) do
-					local rayResult = workspace:Raycast(Camera.CFrame.Position, part.Position - Camera.CFrame.Position, rayParams)
-					
-					if rayResult then
-						adorns.hidden.Visible = true
-						adorns.visible.Visible = false
-					else
-						adorns.hidden.Visible = false
-						adorns.visible.Visible = true
+				data.label.Text = player.Name .. " | " .. math.floor((char.HumanoidRootPart.Position - localHRP.Position).Magnitude / 2) .. "m"
+				
+				if updateRay then
+					local head = char:FindFirstChild("Head")
+					if head then
+						local rayParams = RaycastParams.new()
+						rayParams.FilterDescendantsInstances = {localChar, char}
+						rayParams.FilterType = Enum.RaycastFilterType.Exclude
+						local rayResult = workspace:Raycast(camPos, head.Position - camPos, rayParams)
+						data.isVisible = not rayResult
 					end
+				end
+
+				for _, adorns in pairs(data.parts) do
+					adorns.hidden.Visible = not data.isVisible
+					adorns.visible.Visible = data.isVisible
 				end
 			end
 		else
